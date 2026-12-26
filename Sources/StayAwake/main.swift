@@ -142,7 +142,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let power = PowerManager()
     private let workstationCarrier = WorkstationCarrier()
-    private let license = License.shared
     private var timer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
     /// Plus-address on the project mailbox: lands in the same inbox, filterable by the +stayawake tag.
@@ -190,8 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
-    /// An accessory app has no main menu, so ⌘V/⌘C/⌘X/⌘A never reach text fields (the license
-    /// dialog). An invisible Edit menu supplies those key equivalents.
+    /// An accessory app has no main menu, so ⌘V/⌘C/⌘X/⌘A never reach text fields. An invisible Edit menu supplies those key equivalents.
     private func installEditMenu() {
         let edit = NSMenu(title: "Edit")
         for (title, action, key) in [("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
@@ -243,19 +241,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             source.resume()
             signalSources.append(source)
         }
-        // A session started before the trial ended (e.g. "Until Off") must not outlive it.
-        _ = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            guard let self, self.power.isAwake, self.license.state == .expired else { return }
-            self.stop()
-            _ = self.ensureAllowed()
-        }
         defaults.register(defaults: ["thermalCutoff": true, "batteryCutoff": 10])
         NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.checkSafety()
         }
         _ = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.checkSafety() }
         power.syncFromSystem()
-        _ = license.state // first launch starts the trial clock
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         updateButton()
         buildMenu()
@@ -274,18 +265,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let statusEntry = NSMenuItem(title: statusText, action: nil, keyEquivalent: "")
         statusEntry.isEnabled = false
         menu.addItem(statusEntry)
-        switch license.state {
-        case .licensed:
-            break
-        case .trial(let daysLeft):
-            let trialEntry = NSMenuItem(title: "Free trial: \(daysLeft) day\(daysLeft == 1 ? "" : "s") left", action: nil, keyEquivalent: "")
-            trialEntry.isEnabled = false
-            menu.addItem(trialEntry)
-        case .expired:
-            let trialEntry = NSMenuItem(title: "Trial ended. Buy a license to keep using StayAwake.", action: nil, keyEquivalent: "")
-            trialEntry.isEnabled = false
-            menu.addItem(trialEntry)
-        }
         menu.addItem(.separator())
 
         let carryItem = NSMenuItem(title: "Carry My Workstation (Beta)", action: #selector(carryMyWorkstation), keyEquivalent: "")
@@ -351,15 +330,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(loginItem)
         menu.addItem(.separator())
-        if license.state != .licensed {
-            let buy = NSMenuItem(title: "Buy StayAwake (\(License.priceLabel))…", action: #selector(buyLicense), keyEquivalent: "")
-            buy.target = self
-            menu.addItem(buy)
-            let enter = NSMenuItem(title: "Enter License Key…", action: #selector(enterLicenseKey), keyEquivalent: "")
-            enter.target = self
-            menu.addItem(enter)
-            menu.addItem(.separator())
-        }
         let support = NSMenuItem(title: "Contact Support…", action: #selector(contactSupport), keyEquivalent: "")
         support.target = self
         menu.addItem(support)
@@ -462,7 +432,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Preset: lid-closed protection for exactly one hour, plus an attempt to
     /// rejoin the iPhone's hotspot so the Mac stays networked in a bag too.
     @objc private func carryMyWorkstation() {
-        guard ensureAllowed() else { return }
         lastStopReason = nil
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
         power.startAwake(lidClosed: true)
@@ -474,7 +443,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func chooseAwake() {
-        guard ensureAllowed() else { return }
         lastStopReason = nil
         power.startAwake(lidClosed: false)
         startCountdownIfNeeded(reset: true)
@@ -483,7 +451,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func chooseAwakeLidClosed() {
-        guard ensureAllowed() else { return }
         lastStopReason = nil
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
         power.startAwake(lidClosed: true)
@@ -552,30 +519,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
     }
 
-    // MARK: Licensing
-
-    private func ensureAllowed() -> Bool {
-        if license.state != .expired { return true }
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Your \(License.trialDays)-day trial has ended"
-        alert.informativeText = "StayAwake is \(License.priceLabel), one time. Buy a license, or enter the key you already have."
-        alert.addButton(withTitle: "Buy StayAwake")
-        alert.addButton(withTitle: "Enter License Key")
-        alert.addButton(withTitle: "Not Now")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: buyLicense()
-        case .alertSecondButtonReturn: enterLicenseKey()
-        default: break
-        }
-        return false
-    }
-
-    @objc private func buyLicense() {
-        guard License.isConfigured else { return showMessage("Purchasing isn't set up yet.") }
-        NSWorkspace.shared.open(License.checkoutURL)
-    }
-
     @objc private func contactSupport() {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         var mail = URLComponents()
@@ -588,39 +531,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let url = mail.url { NSWorkspace.shared.open(url) }
     }
 
-    @objc private func enterLicenseKey() {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Enter your license key"
-        alert.informativeText = "It's in the email you got after buying StayAwake."
-        alert.addButton(withTitle: "Activate")
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        license.activate(key: key) { [weak self] result in
-            switch result {
-            case .success: self?.showMessage("Thanks. StayAwake is unlocked.")
-            case .failure(let error): self?.showMessage(error.message)
-            }
-            self?.buildMenu()
-        }
-    }
-
     private func showMessage(_ text: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = text
         alert.runModal()
     }
-}
-
-if CommandLine.arguments.contains("--selftest") {
-    License.selfTest()
-    exit(0)
 }
 
 let app = NSApplication.shared

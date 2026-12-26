@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks for what unit tests can't reach. Run on a Mac with StayAwake installed in /Applications.
-# Usage: scripts/verify.sh lid | kill | dup | trial
+# Usage: scripts/verify.sh lid | kill | dup
 set -u
 APP=/Applications/StayAwake.app
 pass() { echo "PASS: $1"; }
@@ -31,20 +31,5 @@ dup)
   open -n "$APP"; sleep 4
   n=$(pgrep -x StayAwake | wc -l | tr -d ' ')
   [ "$n" = 1 ] && pass "one copy running" || fail "$n copies running" ;;
-trial)
-  echo "This removes your saved license and starts a trial that expires in 2 minutes."
-  echo "Afterwards re-enter your key via 'Enter License Key...'. Press Return to continue."; read -r
-  security delete-generic-password -s com.pratiknayak.stayawake -a licenseKey >/dev/null 2>&1
-  security delete-generic-password -s com.pratiknayak.stayawake -a trialStart >/dev/null 2>&1
-  pkill -x StayAwake; sleep 1
-  security add-generic-password -U -s com.pratiknayak.stayawake -a trialStart -w "$(( $(date +%s) - 7*86400 + 120 ))"
-  open "$APP"
-  echo "In the menu choose 'Keep Awake' and set Auto-Stop After to 'Until Off'. Press Return."; read -r
-  pmset -g assertions | grep -q "StayAwake: user requested" || fail "no session was running (the trial may have expired before you chose Keep Awake); rerun"
-  for _ in $(seq 1 40); do
-    pmset -g assertions | grep -q "StayAwake: user requested" || { pass "session stopped when trial expired"; exit 0; }
-    sleep 5
-  done
-  fail "session still running 200s after the trial expired" ;;
-*) echo "usage: $0 lid | kill | quit | dup | trial"; exit 2 ;;
+*) echo "usage: $0 lid | kill | quit | dup"; exit 2 ;;
 esac
