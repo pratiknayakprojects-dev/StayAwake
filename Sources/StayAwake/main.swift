@@ -143,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let power = PowerManager()
     private let workstationCarrier = WorkstationCarrier()
     private var timer: Timer?
+    /// Wall-clock end of a timed session. Counting timer ticks would stall while the Mac sleeps.
+    private var endDate = Date.distantFuture
     private var signalSources: [DispatchSourceSignal] = []
     /// Plus-address on the project mailbox: lands in the same inbox, filterable by the +stayawake tag.
     private let supportEmail = "pratiknayakprojects+stayawake@gmail.com"
@@ -250,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         updateButton()
         buildMenu()
+        checkSafety()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -408,6 +411,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A Mac with the lid shut in a bag can't cool or be noticed, so closed-lid mode gives sleep back
     /// when it runs hot or the battery is low. Plain Keep Awake (lid open) is left alone.
     private func checkSafety() {
+        // Sleep still disabled while we show "Off" (left by a dead helper or a reboot, or a release that failed): give it back.
+        if !power.isAwake && power.lidClosedAllowed {
+            stop()
+            return
+        }
         guard power.isAwake, power.lidClosedAllowed else { return }
         var reason: String?
         if thermalCutoffOn, ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
@@ -475,10 +483,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard selectedDuration != .untilOff else { return }
         if reset {
             secondsRemaining = selectedDuration.rawValue
+            endDate = Date().addingTimeInterval(TimeInterval(secondsRemaining))
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let countdown = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.secondsRemaining -= 1
+            self.secondsRemaining = Int(self.endDate.timeIntervalSinceNow.rounded(.up))
             if self.secondsRemaining <= 0 {
                 self.stop()
             } else {
@@ -486,6 +495,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.buildMenu()
             }
         }
+        // .common so it keeps firing while the menu is open.
+        RunLoop.main.add(countdown, forMode: .common)
+        timer = countdown
     }
 
     @objc private func stop() {
